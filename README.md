@@ -99,6 +99,28 @@ The project is organized into three main components:
 
 ---
 
+## Configure the chatbot model on Render
+
+The backend reads `GEMINI_MODEL` when Gemini is first initialized. Set it to the
+exact Gemini model ID available to your Google AI Studio project. The API key
+stays in the backend-only `GEMINI_API_KEY` variable.
+
+1. Open Render Dashboard → `ru-garden-backend` → **Environment**.
+2. Add `GEMINI_MODEL` with your chosen model ID (without quotes).
+3. Save and redeploy the backend with this code change. Restart/redeploy after
+   future changes to the model variable, since the Gemini client is cached.
+4. Send a chat message and check logs for
+   `[AI TRACE] Initializing Gemini model: <your chosen model>`.
+
+For local development, add `GEMINI_MODEL=<your chosen model ID>` to `backend/.env`
+and restart the backend. Never put the API key in frontend environment variables.
+
+If `GEMINI_MODEL` is unset, empty, or whitespace-only, the backend continues using
+`gemini-flash-latest` for compatibility. To switch away from that alias, explicitly
+set a different supported model ID. Setting the variable alone does not guarantee
+that provider overload (`503`) will stop; availability and quota depend on the
+selected model and your project. No frontend rebuild or database migration is needed.
+
 ## 📝 Authors
 
 **Thảo Vy** - *Initial Work & Developer*

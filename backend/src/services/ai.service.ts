@@ -1,16 +1,19 @@
-import { GoogleGenerativeAI } from "@google/generative-ai";
+import { GoogleGenerativeAI, GenerativeModel } from "@google/generative-ai";
 import { prisma } from "../lib/prisma";
 
 // Lazy initialization to ensure process.env.GEMINI_API_KEY is available
 let genAI: GoogleGenerativeAI | null = null;
-let model: any = null;
+let model: GenerativeModel | null = null;
 
 const initAI = () => {
-  if (!genAI) {
+  if (!model) {
     const apiKey = process.env.GEMINI_API_KEY || "";
-    console.log(`[AI TRACE] Initializing Gemini with Key: ${apiKey ? "PRESENT (ends with " + apiKey.slice(-4) + ")" : "MISSING"}`);
+    // Read lazily after dotenv loads. Preserve the existing default for deployments
+    // that have not configured GEMINI_MODEL yet, including blank values.
+    const modelName = process.env.GEMINI_MODEL?.trim() || "gemini-flash-latest";
+    console.log(`[AI TRACE] Initializing Gemini model: ${modelName}; API key: ${apiKey ? "PRESENT" : "MISSING"}`);
     genAI = new GoogleGenerativeAI(apiKey);
-    model = genAI.getGenerativeModel({ model: "gemini-flash-latest" });
+    model = genAI.getGenerativeModel({ model: modelName });
   }
   return { genAI, model };
 };
