@@ -1,80 +1,72 @@
 import { Server, Socket } from "socket.io";
 import { prisma } from "../lib/prisma";
 import { getAiResponse } from "../services/ai.service";
+import { AiUnavailableError } from "../services/ai-request";
 
 export const setupChatSocket = (io: Server) => {
+  const pending = new Set<string>();
   io.on("connection", (socket: Socket) => {
     console.log(`🔌 Client connected: ${socket.id}`);
 
     socket.on("chat:join", async (sessionId: string) => {
-      socket.join(sessionId);
-      console.log(`👤 Joined session: ${sessionId} for socket: ${socket.id}`);
-      
-      // Let the socket know it joined if needed
-      socket.emit("chat:joined", { sessionId, socketId: socket.id });
-
+      if (typeof sessionId !== "string" || !sessionId || sessionId.length > 128) return;
       try {
         await prisma.chatSession.upsert({
-          where: { sessionId },
-          update: {},
-          create: { sessionId },
+          where: { sessionId }, update: {}, create: { sessionId },
         });
-
+        await socket.join(sessionId);
         const history = await prisma.chatMessage.findMany({
-          where: { sessionId },
-          orderBy: { createdAt: "asc" },
+          where: { sessionId }, orderBy: { createdAt: "asc" },
         });
-        console.log(`📜 Sending history: ${history.length} messages to ${socket.id}`);
         socket.emit("chat:history", history);
+        socket.emit("chat:joined", { sessionId, socketId: socket.id });
+        socket.emit("chat:status", { pending: pending.has(sessionId) });
+      } catch {
+        console.error("Chat session initialization failed");
+        socket.emit("chat:error", { message: "Không thể tải cuộc trò chuyện. Bạn hãy kết nối lại." });
+      }
+    });
+
+    socket.on("chat:message", async (data: { sessionId?: string; content?: string } | undefined) => {
+      const sessionId = data?.sessionId;
+      const content = typeof data?.content === "string" ? data.content.trim() : "";
+      if (!sessionId || typeof sessionId !== "string" || !socket.rooms.has(sessionId) ||
+          !content || typeof content !== "string" || content.length > 4000) {
+        socket.emit("chat:error", { message: "Chưa kết nối hoặc tin nhắn không hợp lệ (tối đa 4000 ký tự)." });
+        return;
+      }
+      if (pending.has(sessionId)) {
+        socket.emit("chat:status", { pending: true });
+        return;
+      }
+      pending.add(sessionId);
+      io.to(sessionId).emit("chat:status", { pending: true });
+      const started = Date.now();
+      try {
+        const newUserMsg = await prisma.chatMessage.create({
+          data: { sessionId, role: "user", content },
+        });
+        io.to(sessionId).emit("chat:message", newUserMsg);
+        const aiResponse = await getAiResponse(sessionId, content);
+        const newAiMsg = await prisma.chatMessage.create({
+          data: { sessionId, role: "assistant", content: aiResponse },
+        });
+        io.to(sessionId).emit("chat:message", newAiMsg);
+        console.log(`[AI TRACE] Reply delivered; session: ${sessionId}; elapsedMs: ${Date.now() - started}`);
       } catch (error) {
-        console.error("❌ Prisma Error in chat:join:", error);
+        const code = error instanceof AiUnavailableError ? error.code : "CHAT_PROCESSING_ERROR";
+        console.error(`[AI TRACE] Reply failed; session: ${sessionId}; code: ${code}; elapsedMs: ${Date.now() - started}`);
+        // Keep errors out of persisted conversation/model context. This event also
+        // works with older frontends while their new deployment rolls out.
+        io.to(sessionId).emit("chat:message", {
+          id: `err-${Date.now()}`, role: "assistant",
+          content: "Rú chưa nhận được câu trả lời từ dịch vụ AI. Bạn vui lòng thử lại sau một lát nhé! 🌿",
+        });
+      } finally {
+        pending.delete(sessionId);
+        io.to(sessionId).emit("chat:status", { pending: false });
       }
     });
-
-    socket.on(
-      "chat:message",
-      async (data: { sessionId: string; content: string }) => {
-        const { sessionId, content } = data;
-        console.log(`📩 New message from ${sessionId}: "${content.substring(0, 50)}..."`);
-
-        try {
-          console.time(`message-processing-${sessionId}`);
-          // 1. Save user msg to db
-          const newUserMsg = await prisma.chatMessage.create({
-            data: { sessionId, role: "user", content },
-          });
-          console.log(`✅ Message saved for ${sessionId}`);
-
-          // 2. Broadcast to room (sync all tabs, confirm to current)
-          io.to(sessionId).emit("chat:message", newUserMsg);
-
-          // 3. Get AI Response
-          console.log(`🤖 Requesting AI response for ${sessionId}...`);
-          const aiResponse = await getAiResponse(sessionId, content);
-          console.log(`✅ AI Response received for ${sessionId}`);
-
-          // 4. Save AI msg
-          const newAiMsg = await prisma.chatMessage.create({
-            data: { sessionId, role: "assistant", content: aiResponse },
-          });
-
-          // 5. Send AI msg to client
-          io.to(sessionId).emit("chat:message", newAiMsg);
-          console.timeEnd(`message-processing-${sessionId}`);
-          console.log(`🚀 All steps completed for ${sessionId}`);
-        } catch (error) {
-          console.error("❌ Chat processing error:", error);
-          io.to(sessionId).emit("chat:message", {
-            id: `err-${Date.now()}`,
-            role: "assistant",
-            content: "Xin lỗi, Rú đang gặp lỗi hệ thống. Bạn chờ chút rồi nhắn lại nhé! 🌿",
-          });
-        }
-      }
-    );
-
-    socket.on("disconnect", () => {
-      console.log(`🔌 Client disconnected: ${socket.id}`);
-    });
+    socket.on("disconnect", () => console.log(`🔌 Client disconnected: ${socket.id}`));
   });
 };

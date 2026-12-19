@@ -101,16 +101,16 @@ The project is organized into three main components:
 
 ## Configure the chatbot model on Render
 
-The backend reads `GEMINI_MODEL` when Gemini is first initialized. Set it to the
+The backend reads `GEMINI_MODEL` when handling each AI request. Set it to the
 exact Gemini model ID available to your Google AI Studio project. The API key
 stays in the backend-only `GEMINI_API_KEY` variable.
 
 1. Open Render Dashboard → `ru-garden-backend` → **Environment**.
 2. Add `GEMINI_MODEL` with your chosen model ID (without quotes).
 3. Save and redeploy the backend with this code change. Restart/redeploy after
-   future changes to the model variable, since the Gemini client is cached.
+   future changes to environment variables so the running process receives them.
 4. Send a chat message and check logs for
-   `[AI TRACE] Initializing Gemini model: <your chosen model>`.
+   `[AI TRACE] Gemini attempt 1/3; model: <your chosen model>`.
 
 For local development, add `GEMINI_MODEL=<your chosen model ID>` to `backend/.env`
 and restart the backend. Never put the API key in frontend environment variables.
@@ -128,3 +128,23 @@ selected model and your project. No frontend rebuild or database migration is ne
 ---
 
 ## 🍃 "Nơi tình yêu thiên nhiên được nảy mầm và nuôi dưỡng."
+
+### Chat timeout recovery
+
+- Gemini requests have a 25-second deadline per attempt, with actual cancellation.
+  Temporary HTTP 408/429/500/502/503/504 errors and timeouts are retried up to
+  three attempts total, with increasing backoff (roughly 79 seconds maximum for
+  the Gemini phase). Authentication/model configuration errors fail immediately.
+- Optional: set `GEMINI_FALLBACK_MODEL` in Render to a different model ID available
+  to your project. After a transient failure, attempts 2 and 3 use that model.
+  For example, `gemini-flash-lite-latest` selects the Flash-Lite alias; confirm its
+  availability and free quota in your Google AI Studio project before using it.
+  Without this variable, retries use the primary model. No automatic paid tier
+  or billing changes are made by the app; provider pricing still applies.
+- Only real AI answers are saved. Provider errors are logged by code (`TIMEOUT`,
+  `HTTP_503`, etc.), without logging keys or provider response bodies.
+- Chat waits for session initialization before enabling Send. A reconnected tab
+  restores history and pending status. The pending guard is in memory for the
+  current single backend instance; restarting the server cancels in-flight work.
+- Run backend regression checks with `cd backend && npm test`. These use mocked
+  provider/database responses and never call Gemini or the production database.

@@ -36,6 +36,8 @@ export const ChatWidget = () => {
   const [messages, setMessages] = useState<Message[]>([]);
   const [input, setInput] = useState("");
   const [isLoading, setIsLoading] = useState(false);
+  const [isReady, setIsReady] = useState(false);
+  const [connectionError, setConnectionError] = useState("");
   const [sessionId] = useState<string>(() => {
     if (typeof window !== "undefined") {
       let id = localStorage.getItem("rugarden_chat_session");
@@ -49,6 +51,7 @@ export const ChatWidget = () => {
   });
   const socketRef = useRef<Socket | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const replyTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
     if (!sessionId) return;
@@ -64,7 +67,12 @@ export const ChatWidget = () => {
 
     socket.on("chat:history", (history: Message[]) => {
       console.log("📜 Chat history received:", history.length, "messages");
-      setMessages(history);
+      setMessages(prev => {
+        const ids = new Set(history.map(m => m.id));
+        return [...history, ...prev.filter(m => !ids.has(m.id) && !m.id.startsWith("temp-") && !m.id.startsWith("err-"))];
+      });
+      setIsReady(true);
+      setConnectionError("");
     });
 
     socket.on("chat:message", (message: Message) => {
@@ -74,7 +82,7 @@ export const ChatWidget = () => {
         if (isDuplicate) return prev;
 
         // Replace temp user message with server-confirmed message
-        if (message.role === "user") {
+        if (message.role === "user" && prev.some(m => m.id.startsWith("temp-") && m.content.trim() === message.content.trim())) {
           return prev.map((m) =>
             m.id.startsWith("temp-") && m.content.trim() === message.content.trim()
               ? message
@@ -87,16 +95,29 @@ export const ChatWidget = () => {
 
       if (message.role === "assistant") {
         setIsLoading(false);
+        if (replyTimer.current) clearTimeout(replyTimer.current);
       }
     });
 
-    socket.on("connect_error", (error) => {
-      console.error("❌ Socket Connection Error:", error.message);
+    socket.on("chat:status", ({ pending }: { pending: boolean }) => {
+      setIsLoading(pending);
+    });
+    socket.on("chat:error", ({ message }: { message: string }) => {
+      setConnectionError(message);
       setIsLoading(false);
     });
+    const disconnected = () => {
+      setIsReady(false);
+      setIsLoading(false);
+      setConnectionError("Mất kết nối. Rú đang thử kết nối lại…");
+    };
+    socket.on("disconnect", disconnected);
+    socket.on("connect_error", disconnected);
 
     return () => {
       socket.disconnect();
+      socketRef.current = null;
+      if (replyTimer.current) clearTimeout(replyTimer.current);
     };
   }, [sessionId]);
 
@@ -106,9 +127,19 @@ export const ChatWidget = () => {
     }
   }, [messages, isLoading]);
 
-  const handleSendMessage = () => {
-    if (!input.trim() || !socketRef.current || isLoading) return;
+  useEffect(() => {
+    if (!isLoading) return;
+    replyTimer.current = setTimeout(() => {
+      setIsLoading(false);
+      setConnectionError("Phản hồi đang lâu hơn dự kiến. Bạn có thể kết nối lại để kiểm tra lịch sử.");
+    }, 100000);
+    return () => { if (replyTimer.current) clearTimeout(replyTimer.current); };
+  }, [isLoading]);
 
+  const handleSendMessage = () => {
+    if (!input.trim() || !socketRef.current?.connected || !isReady || isLoading) return;
+
+    setConnectionError("");
     // Optimistic update
     const userMessage: Message = {
       id: `temp-${Date.now()}`,
@@ -149,6 +180,15 @@ export const ChatWidget = () => {
             className="mb-4 w-[350px] sm:w-[400px]"
           >
             <Card className="shadow-2xl border border-primary/20 p-0 overflow-hidden bg-white/95 backdrop-blur-xl">
+              {connectionError && (
+                <div role="status" className="p-3 text-sm text-amber-800 bg-amber-50">
+                  {connectionError}{" "}
+                  <button className="underline" onClick={() => {
+                    setIsReady(false);
+                    socketRef.current?.disconnect().connect();
+                  }}>Kết nối lại</button>
+                </div>
+              )}
               {/* Header */}
               <div className="bg-primary p-4 text-white">
                 <Flex justify="between" align="center">
@@ -159,9 +199,9 @@ export const ChatWidget = () => {
                     <div>
                       <Text weight="bold">Trợ lý AI Rú Garden</Text>
                       <Flex align="center" gap="1">
-                        <div className="w-2 h-2 bg-green-400 rounded-full animate-pulse" />
+                        <div className={cn("w-2 h-2 rounded-full", isReady ? "bg-green-400 animate-pulse" : "bg-yellow-400")} />
                         <Text size="1" className="opacity-80">
-                          Đang trực tuyến
+                          {isReady ? "Đã kết nối" : "Đang kết nối…"}
                         </Text>
                       </Flex>
                     </div>
@@ -258,6 +298,7 @@ export const ChatWidget = () => {
                     size="3"
                     className="w-full"
                     placeholder="Hỏi Rú về các loại cây..."
+                    maxLength={4000}
                     value={input}
                     onChange={(e) => setInput(e.target.value)}
                     onKeyDown={(e) => e.key === "Enter" && handleSendMessage()}
@@ -268,7 +309,7 @@ export const ChatWidget = () => {
                     color="grass"
                     radius="full"
                     onClick={handleSendMessage}
-                    disabled={!input.trim()}
+                    disabled={!input.trim() || !isReady || isLoading}
                   >
                     <Send size={18} />
                   </IconButton>

@@ -6,7 +6,8 @@
     "dev": "tsx watch src/index.ts",
     "build": "npx prisma generate && tsc",
     "start": "node dist/index.js",
-    "seed": "tsx prisma/seed.ts"
+    "seed": "tsx prisma/seed.ts",
+    "test": "npm run build && node --import tsx --test tests/*.test.ts tests/*.test.cjs"
   },
   "prisma": {
     "seed": "tsx prisma/seed.ts"
